@@ -1,0 +1,285 @@
+-- LocalScript -> StarterPlayer > StarterPlayerScripts
+-- Camaras estilo F1 para el coche donde estes sentado (Seat / VehicleSeat).
+-- Las camaras NO son partes fisicas, asi que no chocan ni se traban con el auto.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+----------------------------------------------------------------
+-- CONFIG DE CAMARAS (X = lado, Y = altura, Z = atras(+)/adelante(-))
+-- Tilt = hacia donde mira en altura | Smooth = suavidad (mas alto = mas pegada)
+----------------------------------------------------------------
+local CAMS = {
+	{ name = "Onboard",   x = 0,  y = 2.3, z = 0.4,  tilt = 0.6, fov = 80, smooth = 30, hide = true  },
+	{ name = "Cockpit",   x = 0,  y = 1.5, z = -0.6, tilt = 0.4, fov = 75, smooth = 30, hide = true  },
+	{ name = "Capo",      x = 0,  y = 1.7, z = -4.5, tilt = 0.3, fov = 70, smooth = 25, hide = false },
+	{ name = "TV Pod",    x = 0,  y = 3.6, z = 2.5,  tilt = 0.0, fov = 70, smooth = 25, hide = false },
+	{ name = "Alerón",    x = 0,  y = 1.0, z = -7.5, tilt = 0.4, fov = 85, smooth = 25, hide = false },
+	{ name = "Persecucion", x = 0, y = 5.5, z = 17,  tilt = 1.5, fov = 70, smooth = 8,  hide = false },
+	{ name = "Lateral",   x = 10, y = 3.0, z = -2,   tilt = 1.0, fov = 60, smooth = 10, hide = false },
+}
+
+local active = false
+local current = 1
+local lookBack = false
+local invertDir = false
+local uiHidden = false
+
+----------------------------------------------------------------
+-- UI helpers
+----------------------------------------------------------------
+local RED = Color3.fromRGB(200, 25, 25)
+local DARK = Color3.fromRGB(25, 25, 30)
+
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+
+local function corner(o, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+
+local function button(parent, text, size, color)
+	local b = mk("TextButton", {
+		Text = text, Size = size, BackgroundColor3 = color or DARK,
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+		TextScaled = true, AutoButtonColor = true, BorderSizePixel = 0,
+	}, parent)
+	corner(b)
+	mk("UITextSizeConstraint", { MaxTextSize = 20 }, b)
+	return b
+end
+
+local gui = mk("ScreenGui", { Name = "F1Camaras", ResetOnSpawn = false, IgnoreGuiInset = true }, player:WaitForChild("PlayerGui"))
+
+-- boton rojo al lado
+local camBtn = button(gui, "Camara", UDim2.new(0, 110, 0, 42), RED)
+camBtn.Position = UDim2.new(0, 10, 0.45, 0)
+
+-- boton pequeno para volver a mostrar UI
+local showBtn = button(gui, "UI", UDim2.new(0, 36, 0, 30), DARK)
+showBtn.Position = UDim2.new(0, 10, 0.45, 0)
+showBtn.BackgroundTransparency = 0.4
+showBtn.Visible = false
+
+-- panel
+local panel = mk("Frame", {
+	Size = UDim2.new(0, 260, 0, 360), Position = UDim2.new(0, 130, 0.45, -150),
+	BackgroundColor3 = Color3.fromRGB(15, 15, 18), BackgroundTransparency = 0.15,
+	BorderSizePixel = 0, Visible = false,
+}, gui)
+corner(panel, 12)
+mk("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, panel)
+
+local onboardBtn = button(panel, "Onboard", UDim2.new(1, 0, 0, 56), RED)
+onboardBtn.Font = Enum.Font.GothamBlack
+
+local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), Position = UDim2.new(0, 0, 0, 62), BackgroundTransparency = 1 }, panel)
+mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, row)
+local nextBtn = button(row, "Cambiar", UDim2.new(0.33, -3, 1, 0))
+local backBtn = button(row, "Atras", UDim2.new(0.33, -3, 1, 0))
+local hideBtn = button(row, "Ocultar", UDim2.new(0.34, -3, 1, 0))
+
+local camLabel = mk("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 20), Position = UDim2.new(0, 0, 0, 100), BackgroundTransparency = 1,
+	Text = "Camara: apagada", TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Gotham, TextSize = 14,
+}, panel)
+
+local list = mk("ScrollingFrame", {
+	Size = UDim2.new(1, 0, 1, -126), Position = UDim2.new(0, 0, 0, 124), BackgroundTransparency = 1,
+	BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, panel)
+mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+----------------------------------------------------------------
+-- Mini menu por camara
+----------------------------------------------------------------
+local FIELDS = {
+	{ "x", "Lado", 0.25, -20, 20 },
+	{ "y", "Altura", 0.1, -5, 20 },
+	{ "z", "Adelante/Atras", 0.25, -30, 40 },
+	{ "tilt", "Inclinacion", 0.2, -10, 10 },
+	{ "fov", "FOV", 2, 40, 110 },
+	{ "smooth", "Suavidad", 2, 2, 60 },
+}
+
+local function round(n) return math.floor(n * 100 + 0.5) / 100 end
+
+local function buildMenu(i, cam)
+	local box = mk("Frame", {
+		Size = UDim2.new(1, -6, 0, 30), BackgroundColor3 = Color3.fromRGB(35, 35, 40),
+		BorderSizePixel = 0, LayoutOrder = i, ClipsDescendants = true,
+	}, list)
+	corner(box, 6)
+
+	local head = button(box, cam.name .. "  +", UDim2.new(1, 0, 0, 30), Color3.fromRGB(50, 50, 58))
+	local open = false
+	local content = mk("Frame", { Size = UDim2.new(1, 0, 0, #FIELDS * 28), Position = UDim2.new(0, 0, 0, 32), BackgroundTransparency = 1 }, box)
+	mk("UIListLayout", { Padding = UDim.new(0, 2) }, content)
+
+	for _, f in ipairs(FIELDS) do
+		local key, label, step, mn, mx = f[1], f[2], f[3], f[4], f[5]
+		local r = mk("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, content)
+		mk("TextLabel", {
+			Size = UDim2.new(0.42, 0, 1, 0), BackgroundTransparency = 1, Text = label,
+			TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+		}, r)
+		local minus = button(r, "-", UDim2.new(0, 28, 0, 24), RED)
+		minus.Position = UDim2.new(0.45, 0, 0, 1)
+		local val = mk("TextLabel", {
+			Size = UDim2.new(0, 46, 1, 0), Position = UDim2.new(0.45, 32, 0, 0), BackgroundTransparency = 1,
+			Text = tostring(round(cam[key])), TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 13,
+		}, r)
+		local plus = button(r, "+", UDim2.new(0, 28, 0, 24), RED)
+		plus.Position = UDim2.new(0.45, 82, 0, 1)
+
+		local function change(d)
+			cam[key] = math.clamp(cam[key] + d, mn, mx)
+			val.Text = tostring(round(cam[key]))
+		end
+		minus.MouseButton1Click:Connect(function() change(-step) end)
+		plus.MouseButton1Click:Connect(function() change(step) end)
+	end
+
+	head.MouseButton1Click:Connect(function()
+		open = not open
+		head.Text = cam.name .. (open and "  -" or "  +")
+		box.Size = UDim2.new(1, -6, 0, open and (34 + #FIELDS * 28) or 30)
+	end)
+end
+
+for i, cam in ipairs(CAMS) do buildMenu(i, cam) end
+
+-- opcion global: invertir direccion (por si el coche mira al reves)
+local invBtn = button(list, "Invertir direccion: NO", UDim2.new(1, -6, 0, 30), Color3.fromRGB(50, 50, 58))
+invBtn.LayoutOrder = 100
+invBtn.MouseButton1Click:Connect(function()
+	invertDir = not invertDir
+	invBtn.Text = "Invertir direccion: " .. (invertDir and "SI" or "NO")
+end)
+
+----------------------------------------------------------------
+-- Logica de camara
+----------------------------------------------------------------
+local function getSeat()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return hum and hum.SeatPart, char
+end
+
+local function setDriverHidden(hide)
+	local _, char = getSeat()
+	char = char or player.Character
+	if not char then return end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then d.LocalTransparencyModifier = hide and 1 or 0 end
+	end
+end
+
+local function updateLabel()
+	camLabel.Text = active and ("Camara: " .. CAMS[current].name) or "Camara: apagada"
+end
+
+local lastCF
+
+local function step(dt)
+	local seat = getSeat()
+	if not seat then
+		-- te bajaste del coche: apagar camara
+		active = false
+		RunService:UnbindFromRenderStep("F1Cam")
+		camera.CameraType = Enum.CameraType.Custom
+		camera.FieldOfView = 70
+		setDriverHidden(false)
+		lastCF = nil
+		updateLabel()
+		return
+	end
+
+	local c = CAMS[current]
+	local base = seat.CFrame
+	if invertDir then base = base * CFrame.Angles(0, math.pi, 0) end
+	if lookBack then base = base * CFrame.Angles(0, math.pi, 0) end
+
+	local pos = (base * CFrame.new(c.x, c.y, c.z)).Position
+	local target = (base * CFrame.new(c.x * 0.2, c.y - c.tilt, -60)).Position
+	-- chase/lateral miran al coche, el resto mira hacia adelante
+	if c.name == "Persecucion" or c.name == "Lateral" then
+		target = (base * CFrame.new(0, c.tilt, -3)).Position
+	end
+
+	local goal = CFrame.lookAt(pos, target)
+	if not lastCF then lastCF = goal end
+	local alpha = 1 - math.exp(-dt * c.smooth)
+	lastCF = lastCF:Lerp(goal, alpha)
+
+	camera.CFrame = lastCF
+	camera.FieldOfView = c.fov
+end
+
+local function activate()
+	local seat = getSeat()
+	if not seat then
+		camLabel.Text = "Sientate en un coche primero"
+		return
+	end
+	active = true
+	camera.CameraType = Enum.CameraType.Scriptable
+	lastCF = nil
+	RunService:BindToRenderStep("F1Cam", Enum.RenderPriority.Camera.Value + 1, step)
+	setDriverHidden(CAMS[current].hide)
+	updateLabel()
+end
+
+local function setCam(i)
+	current = ((i - 1) % #CAMS) + 1
+	lastCF = nil
+	if active then setDriverHidden(CAMS[current].hide) end
+	updateLabel()
+end
+
+----------------------------------------------------------------
+-- Botones
+----------------------------------------------------------------
+camBtn.MouseButton1Click:Connect(function() panel.Visible = not panel.Visible end)
+
+onboardBtn.MouseButton1Click:Connect(function()
+	setCam(1)
+	if not active then activate() end
+end)
+
+nextBtn.MouseButton1Click:Connect(function()
+	if not active then activate() end
+	setCam(current + 1)
+end)
+
+backBtn.MouseButton1Click:Connect(function()
+	lookBack = not lookBack
+	backBtn.Text = lookBack and "Frente" or "Atras"
+end)
+
+local function hideUI(hide)
+	uiHidden = hide
+	panel.Visible = false
+	camBtn.Visible = not hide
+	showBtn.Visible = hide
+end
+hideBtn.MouseButton1Click:Connect(function() hideUI(true) end)
+showBtn.MouseButton1Click:Connect(function() hideUI(false) end)
+
+-- teclas: H = ocultar/mostrar UI, V = cambiar camara, B = mirar atras (mantener)
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.H then hideUI(not uiHidden)
+	elseif input.KeyCode == Enum.KeyCode.V and active then setCam(current + 1)
+	elseif input.KeyCode == Enum.KeyCode.B and active then lookBack = true; backBtn.Text = "Frente" end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.B then lookBack = false; backBtn.Text = "Atras" end
+end)
